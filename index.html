@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Motion Gun Controller</title>
+<style>
+  * { box-sizing: border-box; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; width: 100%;
+    background: #0b0b10; color: #eee;
+    font-family: -apple-system, "SF Pro Text", sans-serif;
+    overflow: hidden; touch-action: none;
+  }
+  #top {
+    position: fixed; top: 0; left: 0; right: 0;
+    padding: 14px 16px calc(10px + env(safe-area-inset-top));
+    background: linear-gradient(#0b0b10, rgba(11,11,16,0.0));
+    z-index: 5;
+  }
+  #status { font-size: 14px; font-weight: 600; letter-spacing: 0.5px; }
+  #status.connected { color: #4ade80; }
+  #status.disconnected { color: #f87171; }
+  #status.pending { color: #fbbf24; }
+  #hud {
+    margin-top: 6px; font-size: 12px; color: #9aa0ac;
+    font-variant-numeric: tabular-nums;
+  }
+  #ipRow { display: flex; gap: 8px; margin-top: 10px; }
+  #ipInput {
+    flex: 1; padding: 10px 12px; border-radius: 10px; border: 1px solid #333;
+    background: #16161d; color: #eee; font-size: 15px;
+  }
+  button {
+    padding: 10px 16px; border-radius: 10px; border: none;
+    background: #2563eb; color: white; font-size: 15px; font-weight: 600;
+  }
+  button:active { background: #1d4ed8; }
+  #enableBtn { width: 100%; margin-top: 10px; background: #7c3aed; }
+  #enableBtn:active { background: #6d28d9; }
+
+  #fireZone {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    flex-direction: column;
+    background: radial-gradient(circle at center, #1a1a22 0%, #0b0b10 70%);
+  }
+  #fireZone.armed { background: radial-gradient(circle at center, #2a1418 0%, #0b0b10 70%); }
+  #fireZone .label {
+    font-size: 20px; font-weight: 700; letter-spacing: 1px; color: #666;
+  }
+  #fireZone.armed .label { color: #f87171; }
+  #crosshairDot {
+    width: 70px; height: 70px; border-radius: 50%;
+    border: 3px solid #444; transition: transform 0.05s linear, border-color 0.1s;
+  }
+  #fireZone.armed #crosshairDot { border-color: #f87171; transform: scale(0.85); }
+</style>
+</head>
+<body>
+  <div id="top">
+    <div id="status" class="disconnected">DISCONNECTED</div>
+    <div id="hud">yaw --.- &nbsp; pitch --.- &nbsp; roll --.-</div>
+    <div id="ipRow">
+      <input id="ipInput" type="text" placeholder="PC IP e.g. 192.168.1.42:8765" autocapitalize="off" autocorrect="off">
+      <button id="connectBtn">Connect</button>
+    </div>
+    <button id="enableBtn">Enable Motion Sensors</button>
+  </div>
+
+  <div id="fireZone">
+    <div id="crosshairDot"></div>
+    <div class="label">HOLD & TAP TO FIRE</div>
+  </div>
+
+<script>
+let ws = null;
+let sensorsEnabled = false;
+let latest = { alpha: 0, beta: 0, gamma: 0 };
+let lastSend = 0;
+const SEND_INTERVAL_MS = 1000 / 60; // cap at 60Hz
+
+const statusEl = document.getElementById('status');
+const hudEl = document.getElementById('hud');
+const fireZone = document.getElementById('fireZone');
+
+function setStatus(text, cls) {
+  statusEl.textContent = text;
+  statusEl.className = cls;
+}
+
+window.addEventListener("load", () => {
+    setTimeout(connect, 500);
+});
+
+function connect() {
+  if (ws) {
+    try { ws.close(); } catch (e) {}
+  }
+
+  setStatus("CONNECTING...", "pending");
+
+  const wsProtocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const wsURL = `${wsProtocol}//${location.host}/ws`;
+
+  console.log("Connecting to", wsURL);
+
+  ws = new WebSocket(wsURL);
+
+  ws.onopen = () => setStatus("CONNECTED", "connected");
+  ws.onclose = () => {
+    setStatus("DISCONNECTED", "disconnected");
+    setTimeout(connect, 2000); // auto reconnect
+  };
+  ws.onerror = (e) => {
+    console.error(e);
+    setStatus("CONNECTION ERROR", "disconnected");
+  };
+}
+
+function send(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(obj));
+  }
+}
+
+document.getElementById('enableBtn').addEventListener('click', async () => {
+  try {
+    // iOS 13+ requires explicit permission, gated behind a user gesture
+    if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+      const motionPerm = await DeviceMotionEvent.requestPermission();
+      const orientPerm = await DeviceOrientationEvent.requestPermission();
+      if (motionPerm !== 'granted' || orientPerm !== 'granted') {
+        alert('Motion permission denied. Enable it in Settings > Safari > Motion & Orientation Access.');
+        return;
+      }
+    }
+    sensorsEnabled = true;
+    document.getElementById('enableBtn').textContent = 'Sensors Enabled ✓';
+    document.getElementById('enableBtn').style.background = '#16a34a';
+  } catch (err) {
+    alert('This needs HTTPS. Serve the page over HTTPS (see README) and reload.');
+  }
+});
+
+window.addEventListener('deviceorientation', (e) => {
+  latest.alpha = e.alpha || 0; // yaw (0-360, compass-like)
+  latest.beta  = e.beta  || 0; // pitch (-180..180)
+  latest.gamma = e.gamma || 0; // roll (-90..90)
+
+  hudEl.textContent = `yaw ${latest.alpha.toFixed(1)}   pitch ${latest.beta.toFixed(1)}   roll ${latest.gamma.toFixed(1)}`;
+
+  const now = performance.now();
+  if (now - lastSend >= SEND_INTERVAL_MS) {
+    lastSend = now;
+    send({ type: 'orientation', alpha: latest.alpha, beta: latest.beta, gamma: latest.gamma, t: now });
+  }
+});
+
+// Trigger handling
+fireZone.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  fireZone.classList.add('armed');
+  send({ type: 'fire', t: performance.now() });
+}, { passive: false });
+
+fireZone.addEventListener('touchend', (e) => {
+  e.preventDefault();
+  fireZone.classList.remove('armed');
+}, { passive: false });
+</script>
+</body>
+</html>
